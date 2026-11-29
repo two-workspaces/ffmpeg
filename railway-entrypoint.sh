@@ -16,15 +16,20 @@ if ! is_number "${PORT:-}"; then
 fi
 export NODE_ENV=production
 
-# Memory this service may use, in MB; 0 when it can't be read. Railway runs a replica either
-# as a container, where the limit is in the cgroup, or as a small VM, where the cgroup says
-# "max" and the limit is the machine's total memory. Take the smaller of the two.
+# Memory this service may use, in MB; 0 when it can't be read. Measured on Railway on
+# 2026-11-29: a replica runs either as a container, where the cgroup holds the limit, or as
+# a small VM. A VM boots with about half its limit (a 1 GB service shows 470 MB of RAM, a
+# 2 GB one 982 MB, a 0.5 GB one 726 MB) and is given more as it uses it; its cgroup holds
+# the real limit on some boots and does not exist on others. So: the cgroup limit when
+# there is one, otherwise the RAM in the machine, with anything under 900 MB counted as
+# the smallest size because it can be either a 0.5 GB or a 1 GB service.
 limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)
 if is_number "$limit"; then cg_mb=$((limit / 1048576)); else cg_mb=0; fi
 total_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)
 if is_number "${total_kb:-}"; then total_mb=$((total_kb / 1024)); else total_mb=0; fi
-mem_mb=$cg_mb
-if [ "$total_mb" -gt 0 ] && { [ "$mem_mb" -eq 0 ] || [ "$total_mb" -lt "$mem_mb" ]; }; then mem_mb=$total_mb; fi
+if [ "$cg_mb" -gt 0 ] && { [ "$total_mb" -eq 0 ] || [ "$cg_mb" -le $((total_mb * 3)) ]; }; then mem_mb=$cg_mb
+elif [ "$total_mb" -gt 0 ] && [ "$total_mb" -lt 900 ]; then mem_mb=476
+else mem_mb=$total_mb; fi
 cores=$(nproc 2>/dev/null || echo 2)
 
 # Threads per FFmpeg job, from the memory limit (see ffmpeg-shim for why).
@@ -103,7 +108,7 @@ if [ -z "${AUTH_TOKEN:-}" ]; then
   log "The web UI reads the variable, not this token: set AUTH_TOKEN on the FFmpeg service to make the two match."
 fi
 
-log "memory ${mem_mb} MB (cgroup ${cg_mb}, machine ${total_mb}; 0 = unknown), ${cores} cores: FFMPEG_THREADS=${FFMPEG_THREADS}, WORKER_CONCURRENCY=${WORKER_CONCURRENCY}, MAX_FILE_SIZE=$((MAX_FILE_SIZE / 1048576)) MB"
+log "sized for ${mem_mb} MB of memory (cgroup limit ${cg_mb}, machine ${total_mb}; 0 = unknown), ${cores} cores: FFMPEG_THREADS=${FFMPEG_THREADS}, WORKER_CONCURRENCY=${WORKER_CONCURRENCY}, MAX_FILE_SIZE=$((MAX_FILE_SIZE / 1048576)) MB"
 
 # Upstream starts both processes with concurrently and no restarts, so a killed worker left
 # the API accepting jobs that nothing ran. Each process here is restarted when it dies, and
