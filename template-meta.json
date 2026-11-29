@@ -1,0 +1,8 @@
+{
+  "name": "FFmpeg",
+  "short_name": "FFmpeg",
+  "description": "FFmpeg REST API and web UI: convert video, audio and images over HTTP",
+  "category": "Other",
+  "image": "https://raw.githubusercontent.com/two-workspaces/ffmpeg/main/icon.svg",
+  "id": "e7d72b9b-483c-4b3f-b50d-0e3fc62dba65"
+}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="FFmpeg template">
+  <rect width="128" height="128" rx="26" fill="#0f7a3d"/>
+  <rect x="22" y="30" width="84" height="68" rx="10" fill="none" stroke="#ffffff" stroke-width="7"/>
+  <path d="M22 50h84M22 78h84" stroke="#ffffff" stroke-width="5"/>
+  <path d="M40 30v20M64 30v20M88 30v20M40 78v20M64 78v20M88 78v20" stroke="#ffffff" stroke-width="5"/>
+  <path d="M56 56.5v15l14-7.5z" fill="#ffffff"/>
+</svg>

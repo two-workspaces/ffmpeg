@@ -1,0 +1,28 @@
+#!/bin/sh
+# Stands in for ffmpeg. FFmpeg sizes its thread pools to the host's cores, and memory grows
+# with them: a 720p x264 encode peaks near 230 MB with 2 threads and over 1 GB with 64. A
+# Railway host has many cores whatever the plan, so without a limit a small plan is
+# OOM-killed on the first video. The start script picks FFMPEG_THREADS from the memory limit;
+# this applies it to every input (decoder) and to the output that follows (encoder).
+n="${FFMPEG_THREADS:-2}"
+
+# If memory still runs out, let the kernel take this process and not the API beside it.
+echo 1000 > /proc/self/oom_score_adj 2>/dev/null || true
+
+count=$#
+i=0
+while [ "$i" -lt "$count" ]; do
+  a=$1
+  shift
+  i=$((i + 1))
+  if [ "$a" = "-i" ] && [ "$i" -lt "$count" ]; then
+    f=$1
+    shift
+    i=$((i + 1))
+    set -- "$@" -threads "$n" -i "$f" -threads "$n"
+  else
+    set -- "$@" "$a"
+  fi
+done
+
+exec /usr/local/libexec/ffmpeg -filter_threads "$n" "$@"

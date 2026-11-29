@@ -1,0 +1,172 @@
+{
+ "services": {
+  "6045fa4c-5b04-41b1-96e2-fc810f89a523": {
+   "icon": "https://raw.githubusercontent.com/two-workspaces/ffmpeg/main/icon.svg",
+   "name": "FFmpeg",
+   "deploy": {
+    "startCommand": null,
+    "healthcheckPath": "/",
+    "restartPolicyType": "ON_FAILURE",
+    "restartPolicyMaxRetries": 10
+   },
+   "source": {
+    "image": "ghcr.io/crisog/ffmpeg-rest-standalone:1.2.0"
+   },
+   "variables": {
+    "PORT": {
+     "defaultValue": "3000",
+     "description": "Port the API listens on; the Railway domain and the web UI point here. Leave it at 3000.",
+     "isOptional": false
+    },
+    "NODE_ENV": {
+     "defaultValue": "production",
+     "description": "Leave as production.",
+     "isOptional": false
+    },
+    "AUTH_TOKEN": {
+     "defaultValue": "${{secret(48, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\")}}",
+     "description": "Generated API token: send it as Authorization: Bearer TOKEN. Never empty it, or anyone with the address can run conversions on your bill.",
+     "isOptional": false
+    },
+    "REDIS_URL": {
+     "defaultValue": "redis://default:${{Redis.REDIS_PASSWORD}}@${{Redis.RAILWAY_PRIVATE_DOMAIN}}:6379",
+     "description": "Job queue on the bundled Redis, over the private network; leave as is.",
+     "isOptional": false
+    },
+    "WORKER_CONCURRENCY": {
+     "defaultValue": "2",
+     "description": "How many FFmpeg jobs run at once. Each video job can use several hundred MB, so raise it only with memory to spare.",
+     "isOptional": false
+    },
+    "MAX_FILE_SIZE": {
+     "defaultValue": "104857600",
+     "description": "Largest upload accepted, in bytes (default 100 MB). Uploads are held in memory while a job runs.",
+     "isOptional": false
+    },
+    "STORAGE_MODE": {
+     "defaultValue": "stateless",
+     "description": "stateless returns the converted file in the response. s3 uploads it to your own S3-compatible bucket and returns a URL (set the S3_ variables first).",
+     "isOptional": false
+    },
+    "CACHE_ENABLED": {
+     "defaultValue": "false",
+     "description": "Optional: true keeps results on the container's disk so a repeated identical conversion is answered without running FFmpeg. The cache is lost on redeploy.",
+     "isOptional": true
+    },
+    "S3_ENDPOINT": {
+     "defaultValue": "",
+     "description": "Optional, for STORAGE_MODE=s3: endpoint of your S3-compatible storage, for example https://ACCOUNT.r2.cloudflarestorage.com.",
+     "isOptional": true
+    },
+    "S3_REGION": {
+     "defaultValue": "",
+     "description": "Optional, for STORAGE_MODE=s3: bucket region (auto for Cloudflare R2).",
+     "isOptional": true
+    },
+    "S3_BUCKET": {
+     "defaultValue": "",
+     "description": "Optional, for STORAGE_MODE=s3: bucket name.",
+     "isOptional": true
+    },
+    "S3_ACCESS_KEY_ID": {
+     "defaultValue": "",
+     "description": "Optional, for STORAGE_MODE=s3: access key id.",
+     "isOptional": true
+    },
+    "S3_SECRET_ACCESS_KEY": {
+     "defaultValue": "",
+     "description": "Optional, for STORAGE_MODE=s3: secret access key.",
+     "isOptional": true
+    },
+    "S3_PUBLIC_URL": {
+     "defaultValue": "",
+     "description": "Optional, for STORAGE_MODE=s3: public base URL of the bucket; returned links start with it.",
+     "isOptional": true
+    }
+   },
+   "networking": {
+    "serviceDomains": {
+     "<hasDomain>:3000": {
+      "port": 3000
+     }
+    },
+    "tcpProxies": {}
+   },
+   "volumeMounts": {}
+  },
+  "df925371-911b-491d-8862-2fd7b85a3e42": {
+   "icon": "https://raw.githubusercontent.com/two-workspaces/ffmpeg/main/icon.svg",
+   "name": "FFmpeg Web",
+   "deploy": {
+    "startCommand": null,
+    "healthcheckPath": "/login",
+    "restartPolicyType": "ON_FAILURE",
+    "restartPolicyMaxRetries": 10
+   },
+   "source": {
+    "image": "ghcr.io/crisog/ffmpeg-rest-web:1.2.0"
+   },
+   "variables": {
+    "PORT": {
+     "defaultValue": "3000",
+     "description": "Port the web UI listens on; its Railway domain points here. Leave it at 3000.",
+     "isOptional": false
+    },
+    "NODE_ENV": {
+     "defaultValue": "production",
+     "description": "Leave as production.",
+     "isOptional": false
+    },
+    "WEB_PASSWORD": {
+     "defaultValue": "${{secret(24, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\")}}",
+     "description": "Generated password for the web UI; copy it from here to sign in. Never empty it, or the page is open to anyone with the address.",
+     "isOptional": false
+    },
+    "BACKEND_URL": {
+     "defaultValue": "http://${{FFmpeg.RAILWAY_PRIVATE_DOMAIN}}:3000",
+     "description": "The API service over the private network; leave as is.",
+     "isOptional": false
+    },
+    "AUTH_TOKEN": {
+     "defaultValue": "${{FFmpeg.AUTH_TOKEN}}",
+     "description": "The API token, which the web UI adds to its requests; leave as is.",
+     "isOptional": false
+    }
+   },
+   "networking": {
+    "serviceDomains": {
+     "<hasDomain>:3000": {
+      "port": 3000
+     }
+    },
+    "tcpProxies": {}
+   },
+   "volumeMounts": {}
+  },
+  "8143df00-bed8-49ec-a6b0-e03f126058ec": {
+   "icon": "https://devicons.railway.app/i/redis.svg",
+   "name": "Redis",
+   "deploy": {
+    "startCommand": "/bin/sh -c \"exec docker-entrypoint.sh redis-server --requirepass $REDIS_PASSWORD --save '' --appendonly no\"",
+    "healthcheckPath": null,
+    "restartPolicyType": "ON_FAILURE",
+    "restartPolicyMaxRetries": 10
+   },
+   "source": {
+    "image": "redis:8.12.0-alpine"
+   },
+   "variables": {
+    "REDIS_PASSWORD": {
+     "defaultValue": "${{secret(32, \"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\")}}",
+     "description": "Generated Redis password. Redis holds only the job queue and is reachable only inside the project.",
+     "isOptional": false
+    }
+   },
+   "networking": {
+    "serviceDomains": {},
+    "tcpProxies": {}
+   },
+   "volumeMounts": {}
+  }
+ }
+}

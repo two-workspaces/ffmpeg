@@ -1,0 +1,12 @@
+# The web UI: upstream's web image, pinned to the same release as the API. The wrapper only
+# adds a start script that refuses to run the page without a password.
+FROM ghcr.io/crisog/ffmpeg-rest-web:1.2.0
+
+USER root
+COPY --chmod=0755 railway-web-entrypoint.sh /usr/local/bin/railway-web-entrypoint.sh
+COPY --chmod=0644 railway-notice.mjs /app/railway-notice.mjs
+
+USER nodejs
+WORKDIR /app
+ENTRYPOINT ["/usr/local/bin/railway-web-entrypoint.sh"]
+CMD []

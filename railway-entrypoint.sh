@@ -1,0 +1,97 @@
+#!/bin/sh
+# Start script for the API and worker on Railway.
+set -u
+
+log() { echo "[railway] $*"; }
+notice() {
+  log "$1"
+  NOTICE_TITLE="FFmpeg can't start" NOTICE_TEXT="$1" exec node /app/railway-notice.mjs
+}
+is_number() { case "$1" in '' | *[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+
+# A malformed PORT would leave the healthcheck with nothing to reach.
+if ! is_number "${PORT:-}"; then
+  [ -n "${PORT:-}" ] && log "PORT '${PORT}' is not a number, using 3000"
+  export PORT=3000
+fi
+export NODE_ENV=production
+
+# Memory limit of this container in MB; 0 when there is none.
+limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)
+if is_number "$limit"; then mem_mb=$((limit / 1048576)); else mem_mb=0; fi
+cores=$(nproc 2>/dev/null || echo 2)
+
+# Threads per FFmpeg job, from the memory limit (see ffmpeg-shim for why).
+if ! is_number "${FFMPEG_THREADS:-}" || [ "${FFMPEG_THREADS}" -lt 1 ]; then
+  [ -n "${FFMPEG_THREADS:-}" ] && log "FFMPEG_THREADS '${FFMPEG_THREADS}' is not a positive number, choosing it from the memory limit"
+  if [ "$mem_mb" -eq 0 ]; then t=8
+  elif [ "$mem_mb" -le 700 ]; then t=1
+  elif [ "$mem_mb" -le 1500 ]; then t=2
+  elif [ "$mem_mb" -le 3000 ]; then t=4
+  elif [ "$mem_mb" -le 6000 ]; then t=8
+  else t=16; fi
+  [ "$t" -gt "$cores" ] && t=$cores
+  export FFMPEG_THREADS=$t
+fi
+
+# Jobs at once. Upstream's default of 5 is too many for a small plan.
+if ! is_number "${WORKER_CONCURRENCY:-}" || [ "${WORKER_CONCURRENCY}" -lt 1 ]; then
+  [ -n "${WORKER_CONCURRENCY:-}" ] && log "WORKER_CONCURRENCY '${WORKER_CONCURRENCY}' is not a positive number, choosing it from the memory limit"
+  if [ "$mem_mb" -ne 0 ] && [ "$mem_mb" -le 1500 ]; then export WORKER_CONCURRENCY=1; else export WORKER_CONCURRENCY=2; fi
+fi
+
+# Largest upload, in bytes. The API holds an upload in memory while its job runs, so the
+# default follows the memory limit. railway-limit.mjs is what enforces it.
+if ! is_number "${MAX_FILE_SIZE:-}" || [ "${MAX_FILE_SIZE}" -lt 1 ]; then
+  [ -n "${MAX_FILE_SIZE:-}" ] && log "MAX_FILE_SIZE '${MAX_FILE_SIZE}' is not a number of bytes, choosing it from the memory limit"
+  if [ "$mem_mb" -ne 0 ] && [ "$mem_mb" -le 700 ]; then export MAX_FILE_SIZE=33554432
+  elif [ "$mem_mb" -ne 0 ] && [ "$mem_mb" -le 1500 ]; then export MAX_FILE_SIZE=67108864
+  else export MAX_FILE_SIZE=104857600; fi
+fi
+
+case "${CACHE_ENABLED:-}" in
+  true | false | 1 | 0 | yes | no | on | off) ;;
+  *)
+    [ -n "${CACHE_ENABLED:-}" ] && log "CACHE_ENABLED '${CACHE_ENABLED}' is not true or false, using false"
+    export CACHE_ENABLED=false
+    ;;
+esac
+
+# Empty S3 values would fail upstream's checks in stateless mode; drop them.
+for v in S3_ENDPOINT S3_REGION S3_BUCKET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY S3_PUBLIC_URL S3_PATH_PREFIX CACHE_DIR TEMP_DIR; do
+  eval "val=\${$v:-}"
+  [ -z "$val" ] && unset "$v"
+done
+
+case "${STORAGE_MODE:-}" in
+  '') export STORAGE_MODE=stateless ;;
+  stateless) ;;
+  s3)
+    for v in S3_ENDPOINT S3_REGION S3_BUCKET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY S3_PUBLIC_URL; do
+      eval "val=\${$v:-}"
+      [ -z "$val" ] && notice "STORAGE_MODE is s3 but $v is empty. Fill in every S3_ variable on the FFmpeg service, or set STORAGE_MODE back to stateless, then redeploy."
+    done
+    ;;
+  *) notice "STORAGE_MODE is '${STORAGE_MODE}'. Set it to stateless or s3 on the FFmpeg service and redeploy." ;;
+esac
+
+case "${REDIS_URL:-}" in
+  redis://* | rediss://*) ;;
+  *) notice "REDIS_URL is missing or is not a redis:// address. Restore it on the FFmpeg service (the template sets it to the bundled Redis) and redeploy." ;;
+esac
+
+# Without a token anyone with the address could run conversions on this service.
+if [ -z "${AUTH_TOKEN:-}" ]; then
+  AUTH_TOKEN=$(head -c 48 /dev/urandom | od -An -tx1 | tr -d ' \n' | head -c 48)
+  export AUTH_TOKEN
+  log "AUTH_TOKEN is empty, so the API uses this generated token until you set one: $AUTH_TOKEN"
+  log "The web UI reads the variable, not this token: set AUTH_TOKEN on the FFmpeg service to make the two match."
+fi
+
+log "memory limit ${mem_mb} MB (0 = none), ${cores} cores: FFMPEG_THREADS=${FFMPEG_THREADS}, WORKER_CONCURRENCY=${WORKER_CONCURRENCY}, MAX_FILE_SIZE=$((MAX_FILE_SIZE / 1048576)) MB"
+
+# Upstream starts both processes with concurrently and no restarts, so a killed worker left
+# the API accepting jobs that nothing ran. Restart whichever one dies.
+exec node node_modules/.bin/concurrently --restart-tries -1 --restart-after 3000 \
+  --names "SERVER,WORKER" --prefix-colors "blue,green" \
+  "node --import /app/railway-limit.mjs ./apps/server/dist/server.js" "node ./apps/worker/dist/worker.js"
