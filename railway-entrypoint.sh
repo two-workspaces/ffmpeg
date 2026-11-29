@@ -16,9 +16,15 @@ if ! is_number "${PORT:-}"; then
 fi
 export NODE_ENV=production
 
-# Memory limit of this container in MB; 0 when there is none.
+# Memory this service may use, in MB; 0 when it can't be read. Railway runs a replica either
+# as a container, where the limit is in the cgroup, or as a small VM, where the cgroup says
+# "max" and the limit is the machine's total memory. Take the smaller of the two.
 limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)
-if is_number "$limit"; then mem_mb=$((limit / 1048576)); else mem_mb=0; fi
+if is_number "$limit"; then cg_mb=$((limit / 1048576)); else cg_mb=0; fi
+total_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)
+if is_number "${total_kb:-}"; then total_mb=$((total_kb / 1024)); else total_mb=0; fi
+mem_mb=$cg_mb
+if [ "$total_mb" -gt 0 ] && { [ "$mem_mb" -eq 0 ] || [ "$total_mb" -lt "$mem_mb" ]; }; then mem_mb=$total_mb; fi
 cores=$(nproc 2>/dev/null || echo 2)
 
 # Threads per FFmpeg job, from the memory limit (see ffmpeg-shim for why).
@@ -75,9 +81,18 @@ case "${STORAGE_MODE:-}" in
   *) notice "STORAGE_MODE is '${STORAGE_MODE}'. Set it to stateless or s3 on the FFmpeg service and redeploy." ;;
 esac
 
+# The API hands the worker a path on this container's disk, so the two must share one queue
+# that no other container reads: with a Redis service shared across a redeploy, the old
+# container's worker took jobs whose files only the new one had. So Redis runs in here.
+# REDIS_URL is only for someone who wants an outside Redis anyway.
+redis_cmd=""
 case "${REDIS_URL:-}" in
-  redis://* | rediss://*) ;;
-  *) notice "REDIS_URL is missing or is not a redis:// address. Restore it on the FFmpeg service (the template sets it to the bundled Redis) and redeploy." ;;
+  '')
+    export REDIS_URL=redis://127.0.0.1:6379
+    redis_cmd="redis-server --bind 127.0.0.1 --port 6379 --save '' --appendonly no --dir /tmp"
+    ;;
+  redis://* | rediss://*) log "REDIS_URL is set, so the built-in Redis is not started" ;;
+  *) notice "REDIS_URL is not a redis:// address. Empty it on the FFmpeg service to use the built-in Redis, then redeploy." ;;
 esac
 
 # Without a token anyone with the address could run conversions on this service.
@@ -88,10 +103,48 @@ if [ -z "${AUTH_TOKEN:-}" ]; then
   log "The web UI reads the variable, not this token: set AUTH_TOKEN on the FFmpeg service to make the two match."
 fi
 
-log "memory limit ${mem_mb} MB (0 = none), ${cores} cores: FFMPEG_THREADS=${FFMPEG_THREADS}, WORKER_CONCURRENCY=${WORKER_CONCURRENCY}, MAX_FILE_SIZE=$((MAX_FILE_SIZE / 1048576)) MB"
+log "memory ${mem_mb} MB (cgroup ${cg_mb}, machine ${total_mb}; 0 = unknown), ${cores} cores: FFMPEG_THREADS=${FFMPEG_THREADS}, WORKER_CONCURRENCY=${WORKER_CONCURRENCY}, MAX_FILE_SIZE=$((MAX_FILE_SIZE / 1048576)) MB"
 
 # Upstream starts both processes with concurrently and no restarts, so a killed worker left
-# the API accepting jobs that nothing ran. Restart whichever one dies.
-exec node node_modules/.bin/concurrently --restart-tries -1 --restart-after 3000 \
-  --names "SERVER,WORKER" --prefix-colors "blue,green" \
-  "node --import /app/railway-limit.mjs ./apps/server/dist/server.js" "node ./apps/worker/dist/worker.js"
+# the API accepting jobs that nothing ran. Each process here is restarted when it dies, and
+# all of them stop on SIGTERM so a redeploy ends the old container cleanly.
+flag=/tmp/railway-stopping
+rm -f "$flag" /tmp/railway-*.pid
+supervise() { # name, command
+  while :; do
+    sh -c "$2" &
+    echo $! > "/tmp/railway-$1.pid"
+    wait $!
+    code=$?
+    [ -f "$flag" ] && exit 0
+    log "$1 stopped (status $code), starting it again in 3 s"
+    sleep 3
+    [ -f "$flag" ] && exit 0
+  done
+}
+stop() {
+  touch "$flag"
+  for f in /tmp/railway-*.pid; do kill -TERM "$(cat "$f" 2>/dev/null)" 2>/dev/null; done
+}
+trap stop TERM INT
+
+ready=":"
+loops=""
+if [ -n "$redis_cmd" ]; then
+  # The API and the worker wait for the built-in Redis to answer before they start.
+  ready="until redis-cli -h 127.0.0.1 ping >/dev/null 2>&1; do sleep 0.3; done"
+  supervise redis "exec $redis_cmd" &
+  loops="$loops $!"
+fi
+supervise server "$ready; exec node --import /app/railway-limit.mjs ./apps/server/dist/server.js" &
+loops="$loops $!"
+supervise worker "$ready; exec node ./apps/worker/dist/worker.js" &
+loops="$loops $!"
+
+# wait returns early when a signal arrives, so keep waiting until every loop has ended.
+alive() { for l in $loops; do kill -0 "$l" 2>/dev/null && return 0; done; return 1; }
+while alive; do
+  wait
+  [ -f "$flag" ] || sleep 1
+done
+exit 0
