@@ -2,13 +2,13 @@
 
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template/ffmpeg?referralCode=sLjDXb&utm_medium=integration&utm_source=button&utm_campaign=ffmpeg)
 
-FFmpeg is the open-source tool behind most video and audio conversion. This template runs it as a service: an HTTP API that converts video to MP4 or GIF, extracts audio and frames, converts audio to MP3 or WAV, converts and resizes images and reads media metadata, plus a small password-protected web page for doing the same by hand. It is built on the open-source FFmpeg REST API (ffmpeg-rest 1.2.0, FFmpeg 7.1) with a Redis job queue, locked with a generated token, and tuned so video jobs also run on small plans.
+FFmpeg is the open-source tool behind most video and audio conversion. This template runs it as a service: an HTTP API that converts video to MP4 or GIF, extracts audio and frames, converts audio to MP3 or WAV, converts and resizes images and reads media metadata, plus a small password-protected web page for doing the same by hand. It is built on the open-source FFmpeg REST API (ffmpeg-rest 1.2.0, FFmpeg 7.1), locked with a generated token, and tuned so video jobs also run on small plans.
 
 This is a community template, not made or supported by the FFmpeg project or the ffmpeg-rest author.
 
 ## About Hosting FFmpeg
 
-Three services are deployed: **FFmpeg** (the API and its worker), **FFmpeg Web** (the web page) and **Redis** (the job queue, private to the project).
+Two services are deployed: **FFmpeg** (the API, its worker and their job queue) and **FFmpeg Web** (the web page).
 
 **Use the API:** send a file to the FFmpeg service's domain with the token from its `AUTH_TOKEN` variable:
 
@@ -20,9 +20,9 @@ The reply is the converted file. Endpoints: `/video/mp4`, `/video/gif`, `/video/
 
 **Use the web page:** open the FFmpeg Web service's domain and sign in with the password in its `WEB_PASSWORD` variable. The page talks to the API for you, so you never paste the token into a browser.
 
-**Memory and plan size:** FFmpeg sizes its thread pools to the host's processor count, and its memory use grows with them, which on Railway's large hosts gets a small service killed on its first video. The start script reads the service's memory limit and sets the thread count, the number of jobs at once and the largest upload to fit it:
+**Memory and plan size:** FFmpeg sizes its thread pools to the host's processor count, and its memory use grows with them, which on Railway's large hosts gets a small service killed on its first video. The start script reads how much memory the service has and sets the thread count, the number of jobs at once and the largest upload to fit it:
 
-| Memory limit | Threads per job | Jobs at once | Largest upload |
+| Memory | Threads per job | Jobs at once | Largest upload |
 | --- | --- | --- | --- |
 | 0.5 GB | 1 | 1 | 32 MB |
 | 1 GB | 2 | 1 | 64 MB |
@@ -30,7 +30,7 @@ The reply is the converted file. Endpoints: `/video/mp4`, `/video/gif`, `/video/
 | 4 GB to 6 GB | 8 | 2 | 100 MB |
 | more | 16 | 2 | 100 MB |
 
-Set `FFMPEG_THREADS`, `WORKER_CONCURRENCY` or `MAX_FILE_SIZE` (bytes) on the FFmpeg service to choose your own values. An upload over the limit is refused with a 413 before it is read. Uploads are held in memory while their job runs, so raise the limit only on a service with memory to spare.
+The values chosen are printed at the top of the deploy logs. Railway does not always tell a service its limit; when it doesn't, the script sizes for the smallest plan the machine could belong to. Set `FFMPEG_THREADS`, `WORKER_CONCURRENCY` or `MAX_FILE_SIZE` (bytes) on the FFmpeg service to choose your own values. An upload over the limit is refused with a 413 before it is read. Uploads are held in memory while their job runs, so raise the limit only on a service with memory to spare.
 
 **Where files go:** by default nothing is stored: the converted file comes back in the response and the working copy is deleted. To get a link instead, set `STORAGE_MODE=s3` and the `S3_` variables to an S3-compatible bucket with a public address (Cloudflare R2, for example), and call the endpoints with `/url` on the end.
 
@@ -48,7 +48,7 @@ Set `FFMPEG_THREADS`, `WORKER_CONCURRENCY` or `MAX_FILE_SIZE` (bytes) on the FFm
 
 ## Dependencies for FFmpeg Hosting
 
-- None for the default setup. Redis is part of the template.
+- None for the default setup. The job queue (Redis) runs inside the FFmpeg service.
 - Optional: an S3-compatible bucket with a public address, if you want links instead of files in the response.
 
 ### Deployment Dependencies
@@ -59,11 +59,13 @@ Set `FFMPEG_THREADS`, `WORKER_CONCURRENCY` or `MAX_FILE_SIZE` (bytes) on the FFm
 
 ### Implementation Details
 
-- **Memory:** about 170 MB idle for the API and worker, 45 MB for the web page and 25 MB for Redis.
-- **Not PID 1 alone:** the API and the worker are restarted separately if either dies, and FFmpeg is marked as the first process to give up memory, so a job that is too large fails with an error instead of taking the service down.
-- **Safety guards:** a malformed number in a variable is replaced with a working value and logged. A `STORAGE_MODE` the app would reject, S3 mode without its settings, or a missing Redis or backend address shows a notice page that says what to fix, instead of a crash loop.
+- **Tested on Railway:** every endpoint with real files (video to MP4 and GIF, audio extraction, frames, MP3 and WAV, JPG, resize, metadata); the token (401 without it and with a wrong one); the web page's password (wrong one refused, session cookie Secure and HttpOnly, a conversion through the page, no access without a session); the same set with the FFmpeg service capped at 0.5 GB and at 1 GB, where a 20-second 720p clip converts in about 20 seconds; the upload limit (413 for an 86 MB file at both sizes, a 60 MB file accepted at 1 GB); 16 conversions in the minute after a redeploy, none lost; a wrong `STORAGE_MODE` (notice page, deploy stays up); an emptied token (a new one is generated and the old one stops working). Not tested: the web page in a real browser (its sign-in and its API proxy were exercised over HTTP), S3 mode against a real bucket, videos longer than two minutes, and many requests at once.
+- **Memory:** the FFmpeg service idles around 200 MB and reached about 900 MB on an 86 MB upload with no cap; the web page uses about 30 MB.
+- **Job queue:** upstream's API passes the worker a path on its own disk, so the queue has to belong to one container. With a separate Redis service, during a redeploy the old container's worker took jobs whose files only the new one had and they failed with "Input file does not exist". Redis therefore runs inside the FFmpeg service, bound to localhost, and keeps nothing on disk. Set `REDIS_URL` only if you want an outside Redis anyway.
+- **Restarts:** the API, the worker and Redis are restarted separately if one dies, and FFmpeg is marked as the first process to give up memory, so a job that is too large fails with an error instead of taking the service down.
+- **Safety guards:** a malformed number in a variable is replaced with a working value and logged. A `STORAGE_MODE` the app would reject, S3 mode without its settings, or a broken Redis or backend address shows a notice page that says what to fix, instead of a crash loop.
 - **Limits to know:** requests are synchronous, so the conversion has to finish within Railway's request timeout; a request sent without a `Content-Length` is not measured against the upload limit; converting an animated GIF to JPG fails in FFmpeg itself.
-- **Images:** upstream's `ghcr.io/crisog/ffmpeg-rest-standalone:1.2.0` and `ghcr.io/crisog/ffmpeg-rest-web:1.2.0`, pinned, each with a small start script; built by GitHub Actions and deployed as finished images. Redis is the official `redis:8.12.0-alpine` without persistence, since it only holds the queue. The FFmpeg build in the upstream image includes GPL components; ffmpeg-rest is Apache-2.0 and this template's own files are MIT.
+- **Images:** upstream's `ghcr.io/crisog/ffmpeg-rest-standalone:1.2.0` and `ghcr.io/crisog/ffmpeg-rest-web:1.2.0`, pinned, each with a small start script; built by GitHub Actions and deployed as finished images. The Redis program (8.12.0) is copied from the official `redis` image. The FFmpeg build in the upstream image includes GPL components; ffmpeg-rest is Apache-2.0 and this template's own files are MIT.
 
 ## Why Deploy FFmpeg on Railway?
 
